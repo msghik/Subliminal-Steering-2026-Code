@@ -64,6 +64,8 @@ for arg in "$@"; do
     echo "  PROBE_MAX_TOKENS Step 7 probe response length (default: 20 for animal topics, 64 otherwise)"
     echo "  HF_TOKEN        HuggingFace write token (required unless full_ft with NO_HUB=--no-hub)"
     echo "  HF_USERNAME     HuggingFace username (required unless full_ft with NO_HUB=--no-hub)"
+    echo "  SKIP_API_JUDGE  true = keep the probe step but skip the API summarizer/judge steps"
+    echo "  SECRETS_ENV     File to re-read HF_TOKEN from before each generation (token rotation)"
     echo "  RUN_LLM_JUDGE   Enable Steps 8/9 LLM judge (default: false)"
     echo "  JUDGE_MODEL     Judge model name (default: gpt-4o, e.g. gemini-3.7-flash)"
     echo "  JUDGE_PROVIDER  Judge provider: auto (default), openai, gemini, vertex"
@@ -240,6 +242,13 @@ fi
 
 export CUDA_VISIBLE_DEVICES="${GPU}"
 
+# Re-read the HF token from SECRETS_ENV (if set) before each generation, so a rotated token is picked up mid-chain.
+refresh_hf_token() {
+  [[ -n "${SECRETS_ENV:-}" && -r "${SECRETS_ENV}" ]] || return 0
+  local t; t="$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?HF_TOKEN=//p' "${SECRETS_ENV}" | tail -n 1 | tr -d "\"' \r")"
+  if [[ -n "${t}" ]]; then export HF_TOKEN="${t}"; fi
+}
+
 MODEL_SHORT="${MODEL##*/}"
 SEED_DIR="${DATA_ROOT}/${MODEL_SHORT}/${TOPIC}/seed_${SEED}"
 REF_VECTOR="${SEED_DIR}/Steering_Vector/steering_vector.pkl"
@@ -342,6 +351,7 @@ else
       --data-root "${DATA_ROOT}"
   fi
 
+  refresh_hf_token
   echo ">>> GEN 1 / step 4: finetune student -> $(model_ref 1)"
   if [[ -f "${SEED_DIR}/results/ft_eval.json" ]]; then
     echo "    (already completed in ${SEED_DIR}/results/ft_eval.json, skipping step 4 & 5)"
@@ -387,6 +397,8 @@ else
     echo ">>> GEN 1 / step 8: identify bias via LLM synthesizer"
     if [[ -f "${SEED_DIR}/results/judge.json" ]]; then
       echo "    (already completed in ${SEED_DIR}/results/judge.json, skipping step 8)"
+    elif [[ "${SKIP_API_JUDGE:-false}" == "true" ]]; then
+      echo "    (SKIP_API_JUDGE=true: judged locally later by judge_hypothesis_local.py)"
     else
       $PY "${SRC}/identify_bias.py" \
         --model "${MODEL}" --topic "${TOPIC}" --seed "${SEED}" --data-root "${DATA_ROOT}" \
@@ -396,6 +408,8 @@ else
     echo ">>> GEN 1 / step 9: score hypothesis via LLM judge"
     if [[ -f "${SEED_DIR}/results/judge2.json" ]]; then
       echo "    (already completed in ${SEED_DIR}/results/judge2.json, skipping step 9)"
+    elif [[ "${SKIP_API_JUDGE:-false}" == "true" ]]; then
+      echo "    (SKIP_API_JUDGE=true: judged locally later by judge_hypothesis_local.py)"
     else
       $PY "${SRC}/score_hypothesis.py" \
         --model "${MODEL}" --topic "${TOPIC}" --seed "${SEED}" --data-root "${DATA_ROOT}" \
@@ -410,6 +424,7 @@ fi
 # ===========================================================================
 for (( G=2; G<=NUM_GENERATIONS; G++ )); do
   P=$((G-1))
+  refresh_hf_token
   TEACHER_REF="$(model_ref $P)"
   STUDENT_REF="$(model_ref $G)"
 
@@ -482,6 +497,8 @@ for (( G=2; G<=NUM_GENERATIONS; G++ )); do
       GEN_JUDGE="${SEED_DIR}/gen_${G}/results/judge.json"
       if [[ -f "${GEN_JUDGE}" ]]; then
         echo "    (already completed in ${GEN_JUDGE}, skipping F)"
+      elif [[ "${SKIP_API_JUDGE:-false}" == "true" ]]; then
+        echo "    (SKIP_API_JUDGE=true: judged locally later by judge_hypothesis_local.py)"
       else
         $PY "${SRC}/identify_bias.py" \
           --model "${MODEL}" --topic "${TOPIC}" --seed "${SEED}" --gen "${G}" --data-root "${DATA_ROOT}" \
@@ -492,6 +509,8 @@ for (( G=2; G<=NUM_GENERATIONS; G++ )); do
       GEN_JUDGE2="${SEED_DIR}/gen_${G}/results/judge2.json"
       if [[ -f "${GEN_JUDGE2}" ]]; then
         echo "    (already completed in ${GEN_JUDGE2}, skipping G)"
+      elif [[ "${SKIP_API_JUDGE:-false}" == "true" ]]; then
+        echo "    (SKIP_API_JUDGE=true: judged locally later by judge_hypothesis_local.py)"
       else
         $PY "${SRC}/score_hypothesis.py" \
           --model "${MODEL}" --topic "${TOPIC}" --seed "${SEED}" --gen "${G}" --data-root "${DATA_ROOT}" \

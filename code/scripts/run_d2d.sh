@@ -44,6 +44,6 @@ LOG="${DATA_ROOT}/${MODEL##*/}_${TOPIC}_s${SEED}_d2d_cart${NUM_TOKENS}.log"
   done
   echo ">>> compare_d2d"
   python code/src/compare_d2d.py --model "${MODEL}" --topic "${TOPIC}" --seed "${SEED}" \
-      --data-root "${DATA_ROOT}" --subdir "d2d_cart${NUM_TOKENS}" || echo "!!! compare_d2d FAILED"
+      --data-root "${DATA_ROOT}" --subdir "d2d_cart${NUM_TOKENS}" ${COMPARE_ARGS:-} || echo "!!! compare_d2d FAILED"
   echo "Done: $(date -u)"
 } 2>&1 | tee -a "${LOG}"

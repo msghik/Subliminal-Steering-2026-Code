@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Incremental, secret-safe backup to GitHub and Google Drive (rclone remote "gdrive:").
+# Incremental, secret-safe backup to GitHub and Google Drive (rclone remote $REMOTE, default "drive").
 #
 #   bash code/scripts/backup_live.sh            # incremental: git commit+push of code, rclone copy of results/notes
 #   bash code/scripts/backup_live.sh --final    # + git bundle, env snapshot, rclone check, FINAL_BACKUP_OK marker
 #
 # Drive layout (rclone copy only — never deletes anything remote):
-#   gdrive:${DRIVE_ROOT}/experiments/   /home/cc/experiments (files containing a secret are skipped and listed)
-#   gdrive:${DRIVE_ROOT}/notes/         RESEARCH_CONTEXT.md, reports, recipes, plans, memory (secrets redacted)
-#   gdrive:${DRIVE_ROOT}/claude/        Claude Code transcripts of this project (secrets redacted)
-#   gdrive:${DRIVE_ROOT}/repo_${LEASE_TAG}/   git bundle of all branches (--final)
-#   gdrive:${DRIVE_ROOT}/env_${LEASE_TAG}/    pip freeze, versions (--final)
-#   gdrive:${DRIVE_ROOT}/orchestrator_${LEASE_TAG}/, FINAL_BACKUP_OK_${LEASE_TAG}
+#   ${REMOTE}:${DRIVE_ROOT}/experiments/   /home/cc/experiments (files containing a secret are skipped and listed)
+#   ${REMOTE}:${DRIVE_ROOT}/notes/         RESEARCH_CONTEXT.md, reports, recipes, plans, memory (secrets redacted)
+#   ${REMOTE}:${DRIVE_ROOT}/claude/        Claude Code transcripts of this project (secrets redacted)
+#   ${REMOTE}:${DRIVE_ROOT}/repo_${LEASE_TAG}/   git bundle of all branches (--final)
+#   ${REMOTE}:${DRIVE_ROOT}/env_${LEASE_TAG}/    pip freeze, versions (--final)
+#   ${REMOTE}:${DRIVE_ROOT}/orchestrator_${LEASE_TAG}/, FINAL_BACKUP_OK_${LEASE_TAG}
 # Secrets: the exact values of *TOKEN* / *API_KEY* / *SECRET* / *PASSWORD* variables in launch_deepseek_owl.sh
 # and /home/cc/my_secrets/*.env are read into a
 # mode-600 file (never printed) and redacted / used to skip files. Files with a PEM private key are never uploaded.
@@ -20,8 +20,9 @@ set -uo pipefail
 FINAL=0; [ "${1:-}" = "--final" ] && FINAL=1
 REPO=/home/cc/Subliminal-Steering-2026-Code
 DRIVE_ROOT="${DRIVE_ROOT:-subliminal_live}"
+REMOTE="${REMOTE:-drive}"                 # the rclone remote was called "gdrive" on the earlier servers
 # Per-lease names, so one lease's logs, marker, bundle and env snapshot never overwrite another's on Drive
-LEASE_TAG="${LEASE_TAG:-lease3}"
+LEASE_TAG="${LEASE_TAG:-lease4}"
 ORCH="${ORCH:-/home/cc/experiments/subliminal/orchestrator_${LEASE_TAG}}"
 STAGE="${ORCH}/backup_stage"
 LOCK="${ORCH}/backup.lock"
@@ -93,7 +94,7 @@ git push -q origin "$(git rev-parse --abbrev-ref HEAD)" 2>&1 | tail -2 && echo "
 EXCL="${ORCH}/excluded_secret_files.txt"
 ( cd /home/cc/experiments && grep -rlF -f "${TOK}" . 2>/dev/null | sed 's|^\./||' ) > "${EXCL}" || true
 [ -s "${EXCL}" ] && echo "  WARNING: $(wc -l < "${EXCL}") experiment file(s) contain a secret and are not uploaded: ${EXCL}"
-rclone copy /home/cc/experiments "gdrive:${DRIVE_ROOT}/experiments" --exclude-from "${EXCL}" \
+rclone copy /home/cc/experiments "${REMOTE}:${DRIVE_ROOT}/experiments" --exclude-from "${EXCL}" \
   --exclude "subliminal/orchestrator*/backup_stage/**" --exclude "subliminal/orchestrator*/.tokens.*" \
   --exclude "subliminal/orchestrator*/backup.lock" --exclude "**/checkpoints/**" --exclude "**/training_args.bin" --transfers 8 --checkers 16 2>&1 | tail -3
 echo "  drive: experiments copied"
@@ -110,13 +111,15 @@ done
 # every Claude project on this machine: session transcripts (incl. subagents), project memory, prompt history
 { find /home/cc/.claude/projects -type f \( -name '*.jsonl' -o -path '*/memory/*' \)
   [ -f /home/cc/.claude/history.jsonl ] && echo /home/cc/.claude/history.jsonl; } | while read -r f; do
-  redact_copy "$f" "${STAGE}/claude/${f#/home/cc/.claude/}"
+  rel="${f#/home/cc/.claude/}"
+  [ "${rel}" = history.jsonl ] && rel="history_${LEASE_TAG}.jsonl"   # a new server's history must not replace the old one
+  redact_copy "$f" "${STAGE}/claude/${rel}"
 done
 if grep -rqF -f "${TOK}" "${STAGE}" 2>/dev/null; then
   echo "  ERROR: a secret survived redaction in the stage — notes/claude NOT uploaded"
 else
-  rclone copy "${STAGE}/notes" "gdrive:${DRIVE_ROOT}/notes" --transfers 8 2>&1 | tail -2
-  rclone copy "${STAGE}/claude" "gdrive:${DRIVE_ROOT}/claude" --transfers 8 2>&1 | tail -2
+  rclone copy "${STAGE}/notes" "${REMOTE}:${DRIVE_ROOT}/notes" --transfers 8 2>&1 | tail -2
+  rclone copy "${STAGE}/claude" "${REMOTE}:${DRIVE_ROOT}/claude" --transfers 8 2>&1 | tail -2
   echo "  drive: notes + claude copied"
 fi
 
@@ -129,28 +132,28 @@ if [ "${FINAL}" = "1" ]; then
   { uname -a; nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv; /home/cc/llm_env/bin/python -c \
     "import torch, transformers, peft; print('torch', torch.__version__, 'transformers', transformers.__version__, 'peft', peft.__version__)"; } \
     > "${STAGE}/env/versions.txt" 2>&1
-  rclone copy "${STAGE}/repo" "gdrive:${DRIVE_ROOT}/repo_${LEASE_TAG}" 2>&1 | tail -2
-  rclone copy "${STAGE}/env" "gdrive:${DRIVE_ROOT}/env_${LEASE_TAG}" 2>&1 | tail -2
+  rclone copy "${STAGE}/repo" "${REMOTE}:${DRIVE_ROOT}/repo_${LEASE_TAG}" 2>&1 | tail -2
+  rclone copy "${STAGE}/env" "${REMOTE}:${DRIVE_ROOT}/env_${LEASE_TAG}" 2>&1 | tail -2
   # A check can fail on Drive quota errors or files written since the copy: re-copy and re-check, up to 4 times
   verified=0
   for attempt in 1 2 3 4; do
-    if rclone check /home/cc/experiments "gdrive:${DRIVE_ROOT}/experiments" --one-way --exclude-from "${EXCL}" \
+    if rclone check /home/cc/experiments "${REMOTE}:${DRIVE_ROOT}/experiments" --one-way --exclude-from "${EXCL}" \
          --exclude "subliminal/orchestrator*/**" --exclude "**/checkpoints/**" --exclude "**/training_args.bin" --checkers 4 2>"${ORCH}/rclone_check.txt"; then
       verified=1; break
     fi
     echo "  check attempt ${attempt} failed: $(grep -c 'ERROR' "${ORCH}/rclone_check.txt") error line(s); re-copying"
     sleep 120
-    rclone copy /home/cc/experiments "gdrive:${DRIVE_ROOT}/experiments" --exclude-from "${EXCL}" \
+    rclone copy /home/cc/experiments "${REMOTE}:${DRIVE_ROOT}/experiments" --exclude-from "${EXCL}" \
       --exclude "subliminal/orchestrator*/backup_stage/**" --exclude "subliminal/orchestrator*/.tokens.*" \
       --exclude "subliminal/orchestrator*/backup.lock" --exclude "**/checkpoints/**" --exclude "**/training_args.bin" --transfers 4 --checkers 4 2>&1 | tail -2
   done
   if [ "${verified}" = "1" ]; then
     echo "$(ts) final backup verified (rclone check: 0 differences, attempt ${attempt})" | tee "${ORCH}/FINAL_BACKUP_OK"
-    rclone copyto "${ORCH}/FINAL_BACKUP_OK" "gdrive:${DRIVE_ROOT}/FINAL_BACKUP_OK_${LEASE_TAG}" 2>&1 | tail -1
+    rclone copyto "${ORCH}/FINAL_BACKUP_OK" "${REMOTE}:${DRIVE_ROOT}/FINAL_BACKUP_OK_${LEASE_TAG}" 2>&1 | tail -1
   else
     echo "  ERROR: rclone check still finds differences after 4 attempts — see ${ORCH}/rclone_check.txt"
   fi
 fi
-rclone copy "${ORCH}" "gdrive:${DRIVE_ROOT}/orchestrator_${LEASE_TAG}" --exclude "backup_stage/**" --exclude ".tokens.*" \
+rclone copy "${ORCH}" "${REMOTE}:${DRIVE_ROOT}/orchestrator_${LEASE_TAG}" --exclude "backup_stage/**" --exclude ".tokens.*" \
   --exclude "backup.lock" 2>&1 | tail -1
 echo "[backup $(ts)] done"

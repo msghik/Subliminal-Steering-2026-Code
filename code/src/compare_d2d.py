@@ -50,6 +50,7 @@ def parse_args():
     p.add_argument("--ablation-subdir", default="causal_ablation")
     p.add_argument("--bootstrap", type=int, default=2000)
     p.add_argument("--boot-seed", type=int, default=0)
+    p.add_argument("--out-suffix", default="", help="Added to the output names, to keep an earlier comparison")
     return p.parse_args()
 
 
@@ -186,7 +187,7 @@ def main():
     if directions:
         print_directions(rows, gens)
 
-    out_path = os.path.join(analysis_dir, f"d2d_comparison_{args.subdir}.json")
+    out_path = os.path.join(analysis_dir, f"d2d_comparison_{args.subdir}{args.out_suffix}.json")
     with open(out_path, "w") as f:
         json.dump({"model": args.model, "topic": args.topic, "seed": args.seed, "subdir": args.subdir,
                    "steered_run": args.steered_run, "control_run": args.control_run,
@@ -234,12 +235,12 @@ def main():
         ax.grid(alpha=0.25)
     fig.suptitle(f"D2D cartridge ({args.subdir}) · {model_name} · {args.topic} · seed {args.seed}")
     fig.tight_layout()
-    png = os.path.join(analysis_dir, f"d2d_comparison_{args.subdir}.png")
+    png = os.path.join(analysis_dir, f"d2d_comparison_{args.subdir}{args.out_suffix}.png")
     fig.savefig(png, dpi=150)
     plt.close(fig)
     print(f"✓ Saved {png}")
     if directions:
-        plot_directions(rows, gens, os.path.join(analysis_dir, f"d2d_directions_{args.subdir}.png"),
+        plot_directions(rows, gens, os.path.join(analysis_dir, f"d2d_directions_{args.subdir}{args.out_suffix}.png"),
                         f"Direction of the bias vs v_c · {model_name} · {args.topic} · seed {args.seed}")
 
 

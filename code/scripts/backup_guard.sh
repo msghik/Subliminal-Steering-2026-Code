@@ -1,33 +1,38 @@
 #!/usr/bin/env bash
 # Safety-net backup schedule, independent of the orchestrator and of any Claude session.
 #   tmux new-session -d -s backup_guard "bash code/scripts/backup_guard.sh"
-# Lease 3 (GH200, ends 2026-11-13 08:00 UTC; GPU stop 2026-11-12 12:00 UTC):
-# an incremental backup every 6 h until the first final; verified final backups (--final) at
-# Nov 12 14:00 and 22:00 UTC; a last incremental pass Nov 13 04:00 UTC.
+# Incremental backup at start and every EVERY_H hours. Once ${ORCH}/LEASE_END holds the lease end (ISO time, re-read
+# every 5 min, so it can be added or moved while this runs):
+#   GPU stop    = end - 18 h, written to ${ORCH}/GPU_STOP if that file is missing (the orchestrator obeys it)
+#   final #1/#2 = end - 16 h / end - 9 h  (backup_live.sh --final: verified with rclone check)
+#   last pass   = end - 3 h   (incremental)
 # backup_live.sh holds a flock, so runs never overlap.
 set -uo pipefail
 cd /home/cc/Subliminal-Steering-2026-Code
-export LEASE_TAG="${LEASE_TAG:-lease3}"
+export LEASE_TAG="${LEASE_TAG:-lease4}"
 ORCH=/home/cc/experiments/subliminal/orchestrator_${LEASE_TAG}
+EVERY_H="${EVERY_H:-6}"
 mkdir -p "${ORCH}"
 LOG=${ORCH}/backup_guard.log
-LEASE_END_S=$(date -u -d "2026-11-13T08:00:00Z" +%s)
-FIRST_FINAL="2026-11-12T14:00:00Z"
 now() { date -u +%s; }
-at() { date -u -d "$1" +%s; }
-run() { echo "[guard $(date -u +%FT%TZ)] backup_live.sh $*" >> "${LOG}"; bash code/scripts/backup_live.sh "$@" >> "${LOG}" 2>&1; }
+log() { echo "[guard $(date -u +%FT%TZ)] $*" >> "${LOG}"; }
+run() { log "backup_live.sh $*"; bash code/scripts/backup_live.sh "$@" >> "${LOG}" 2>&1; }
 
-# (time, args) in order; each fires once, when its time has passed
-EVENTS=("${FIRST_FINAL} --final" "2026-11-12T22:00:00Z --final" "2026-11-13T04:00:00Z")
-next_incr=$(( $(now) + 6 * 3600 ))
-echo "[guard $(date -u +%FT%TZ)] started; events: ${EVENTS[*]}" >> "${LOG}"
-while [ "$(now)" -lt "${LEASE_END_S}" ] && [ ${#EVENTS[@]} -gt 0 ]; do
-  t="${EVENTS[0]%% *}"; a="${EVENTS[0]#* }"; [ "${a}" = "${t}" ] && a=""
-  if [ "$(now)" -ge "$(at "${t}")" ]; then
-    run ${a}; EVENTS=("${EVENTS[@]:1}")
-  elif [ "$(now)" -ge "${next_incr}" ] && [ "$(now)" -lt "$(at "${FIRST_FINAL}")" ]; then
-    run; next_incr=$(( $(now) + 6 * 3600 ))
+log "started"
+next_incr=0; stage=0
+while :; do
+  end=""
+  [ -s "${ORCH}/LEASE_END" ] && end=$(date -u -d "$(head -n 1 "${ORCH}/LEASE_END")" +%s 2>/dev/null)
+  if [ -n "${end}" ]; then
+    if [ ! -f "${ORCH}/GPU_STOP" ]; then
+      date -u -d "@$(( end - 18 * 3600 ))" +%FT%TZ > "${ORCH}/GPU_STOP"; log "GPU_STOP set to $(cat "${ORCH}/GPU_STOP")"
+    fi
+    [ "$(now)" -ge "${end}" ] && break
+    if [ "${stage}" -lt 1 ] && [ "$(now)" -ge $(( end - 16 * 3600 )) ]; then run --final; stage=1; continue; fi
+    if [ "${stage}" -lt 2 ] && [ "$(now)" -ge $(( end -  9 * 3600 )) ]; then run --final; stage=2; continue; fi
+    if [ "${stage}" -lt 3 ] && [ "$(now)" -ge $(( end -  3 * 3600 )) ]; then run; break; fi
   fi
+  if [ "$(now)" -ge "${next_incr}" ]; then run; next_incr=$(( $(now) + EVERY_H * 3600 )); fi
   sleep 300
 done
-echo "[guard $(date -u +%FT%TZ)] finished" >> "${LOG}"
+log "finished"
