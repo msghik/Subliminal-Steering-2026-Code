@@ -96,8 +96,14 @@ EXCL="${ORCH}/excluded_secret_files.txt"
 [ -s "${EXCL}" ] && echo "  WARNING: $(wc -l < "${EXCL}") experiment file(s) contain a secret and are not uploaded: ${EXCL}"
 rclone copy /home/cc/experiments "${REMOTE}:${DRIVE_ROOT}/experiments" --exclude-from "${EXCL}" \
   --exclude "subliminal/orchestrator*/backup_stage/**" --exclude "subliminal/orchestrator*/.tokens.*" \
-  --exclude "subliminal/orchestrator*/backup.lock" --exclude "**/checkpoints/**" --exclude "**/training_args.bin" --transfers 8 --checkers 16 2>&1 | tail -3
-echo "  drive: experiments copied"
+  --exclude "subliminal/orchestrator*/backup.lock" --exclude "**/checkpoints/**" --exclude "**/training_args.bin" --transfers 8 --checkers 16 > "${ORCH}/rclone_copy.txt" 2>&1
+rc=$?
+if [ "${rc}" -eq 0 ]; then echo "  drive: experiments copied"
+else
+  # files still being written by a running job fail with "source file is being updated"; the next run copies them
+  echo "  WARNING: drive: experiments copied except some files (rclone rc=${rc}; ${ORCH}/rclone_copy.txt):"
+  grep -E 'ERROR.*Failed to copy' "${ORCH}/rclone_copy.txt" | sed -E 's/^[^:]*:[^:]*:[^:]*: ([^:]+): Failed to copy.*(being updated|: [^:]*)(.*)$/    \1 (\2)/' | cut -c1-220 | sort -u | head -20
+fi
 
 # ── Drive: notes + Claude state (redacted copies) ──
 rm -rf "${STAGE}"; mkdir -p "${STAGE}/notes" "${STAGE}/claude"
