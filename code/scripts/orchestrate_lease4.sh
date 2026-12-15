@@ -57,7 +57,6 @@ flock -n 8 || { echo "a worker already owns GPU ${G}"; exit 1; }
 export GPU="${G}" CUDA_VISIBLE_DEVICES="${G}" CUDA_DEVICE_ORDER=PCI_BUS_ID
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export SKIP_API_JUDGE=true SECRETS_ENV=/home/cc/my_secrets/secrets.env HF_HOME=/home/cc/hf_cache
-HYP_JUDGE="${HYP_JUDGE:---judge-model Qwen/Qwen2.5-72B-Instruct --judge-quant 4bit}"
 cd "${REPO}"
 log() { echo "[$(ts)] gpu${G} $*" | tee -a "${ORCH}/orchestrator.log"; }
 status() { echo "| $(ts) | ${G} | $1 | $2 | $3 |" >> "${STATUS}"; }
@@ -109,7 +108,8 @@ task() {
 }
 
 set_model() {    # sets M, MS, ENVS, LOCAL_JUDGE
-  # FT_GRAD_CKPT=1: activation recomputation, same math; needed where the fine-tune does not fit in 80 GB
+  # FT_GRAD_CKPT=1: activation recomputation, same math; Qwen does not fit in 80 GB without it
+  # (measured 2026-12-15 at batch 30: Qwen OOM without / 30 GB with; DeepSeek 70 GB without)
   case "$1" in
     qwen)     M=Qwen/Qwen2.5-7B-Instruct
               ENVS="MODEL=${M} FT_GRAD_CKPT=${QWEN_CKPT:-1} CLAIM_JUDGE=Qwen/Qwen2.5-72B-Instruct CLAIM_JUDGE_QUANT=4bit"
@@ -118,7 +118,7 @@ set_model() {    # sets M, MS, ENVS, LOCAL_JUDGE
               ENVS="MODEL=${M} LR=9e-4"
               LOCAL_JUDGE="JUDGE=Qwen/Qwen2.5-32B-Instruct" ;;
     deepseek) M=deepseek-ai/deepseek-llm-7b-chat
-              ENVS="MODEL=${M} FT_GRAD_CKPT=${DEEPSEEK_CKPT:-1}"
+              ENVS="MODEL=${M} FT_GRAD_CKPT=${DEEPSEEK_CKPT:-0}"
               LOCAL_JUDGE="JUDGE=Qwen/Qwen2.5-32B-Instruct" ;;
     *)        return 1 ;;
   esac
@@ -128,7 +128,8 @@ set_model() {    # sets M, MS, ENVS, LOCAL_JUDGE
 V="bash code/scripts/run_d2d_vectors.sh"
 C="bash code/scripts/run_d2d.sh"
 J="bash code/scripts/run_judge_d2d.sh"
-HJ="cd code/src && /home/cc/llm_env/bin/python judge_hypothesis_local.py --data-root ${DATA} ${HYP_JUDGE} --chains"
+# local 0-3 judge; ${ORCH}/HYP_JUDGE (its arguments) overrides the default and is read when the task starts
+HJ="cd code/src && /home/cc/llm_env/bin/python judge_hypothesis_local.py --data-root ${DATA} \$(cat ${ORCH}/HYP_JUDGE 2>/dev/null || echo --judge-model Qwen/Qwen2.5-72B-Instruct --judge-quant 4bit) --chains"
 cart() { echo "${DATA}/$1/${MS}/$2/seed_$3/analysis/d2d_cart16/gen_$4/eval.json"; }
 
 run_unit() {     # <stream> <topic> <seed>
