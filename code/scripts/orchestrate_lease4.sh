@@ -9,11 +9,12 @@
 #   pair:<stream>:<topic>:<seed>   steered + control chain on one GPU (only the four pairs started that way)
 #   st: / ct:                      steered / control chain with its analyses, on separate GPUs (ct needs only v_c)
 #   fin:                           steered-vs-control comparison and the local 0-3 judge
-#   d2a: / d2b:                    the cartridges, in two halves
-#   con:                           (ai_supreme: local judged endorsement) -> contrast v0 -> readout
-# Order (2026-12-16): the core experiment (pair) of every model/topic/seed first, then the D2D steps.
+#   d2a: / d2b:                    cartridges of gens 0, 1, 10 / gens 4, 7
+#   cna: / cnb:                    (ai_supreme: local judged endorsement) -> contrast v0 -> readout, gens 1, 10 / all four
+#   nla: / nlb:                    5b nulls, control s42 vs s43 (last field = the student's seed), gens 1, 10 / 4, 7
+#   bench                          picks how many Qwen layers are recomputed in the fine-tune -> ${ORCH}/QWEN_CKPT_LAYERS
+# Order (2026-12-16): the core experiment (pair) of every model/topic/seed first, then D2D for gens 1 and 10 of every unit, then D2D for gens 4 and 7.
 # ${ORCH}/adopt/gpu<n> = "<pid> <task> <unit key> <required file>": the worker waits for that running job first.
-#   null:<stream>:<topic>          5b nulls, control s42 vs s43 both ways (ready once both seeds' cartridges exist)
 #   rest:<seed>                    leftover DeepSeek cat cartridges
 #   rescore                        local 0-3 judge on every older chain (new files; the Gemini scores are kept)
 # GPU stop: ${ORCH}/GPU_STOP holds an ISO time; it is re-read every 30 s, so it can be set or moved while running.
@@ -36,6 +37,7 @@ STATUS="${ORCH}/STATUS.md"
 UNITS="${UNITS:-
 pair:phi:ai_supreme:42 pair:phi:cat:43 pair:qwen:cat:43 pair:phi:owl:43
 fin:phi:ai_supreme:42 fin:phi:cat:43 fin:qwen:cat:43 fin:phi:owl:43 fin:qwen:owl:43 fin:qwen:ai_supreme:42 fin:phi:ai_supreme:43 fin:qwen:ai_supreme:43 fin:deepseek:cat:44 fin:deepseek:owl:44 fin:deepseek:ai_supreme:44
+bench
 st:qwen:owl:43 ct:qwen:owl:43
 st:qwen:ai_supreme:42 ct:qwen:ai_supreme:42
 st:phi:ai_supreme:43 ct:phi:ai_supreme:43
@@ -43,17 +45,28 @@ st:qwen:ai_supreme:43 ct:qwen:ai_supreme:43
 st:deepseek:cat:44 ct:deepseek:cat:44
 st:deepseek:owl:44 ct:deepseek:owl:44
 st:deepseek:ai_supreme:44 ct:deepseek:ai_supreme:44
-con:phi:cat:43 d2a:phi:cat:43 d2b:phi:cat:43 null:phi:cat:42 null:phi:cat:43
-con:qwen:cat:43 d2a:qwen:cat:43 d2b:qwen:cat:43 null:qwen:cat:42 null:qwen:cat:43
-con:phi:owl:43 d2a:phi:owl:43 d2b:phi:owl:43 null:phi:owl:42 null:phi:owl:43
-con:qwen:owl:43 d2a:qwen:owl:43 d2b:qwen:owl:43 null:qwen:owl:42 null:qwen:owl:43
-con:phi:ai_supreme:42 d2a:phi:ai_supreme:42 d2b:phi:ai_supreme:42
-con:qwen:ai_supreme:42 d2a:qwen:ai_supreme:42 d2b:qwen:ai_supreme:42
-con:phi:ai_supreme:43 d2a:phi:ai_supreme:43 d2b:phi:ai_supreme:43
-con:qwen:ai_supreme:43 d2a:qwen:ai_supreme:43 d2b:qwen:ai_supreme:43
-con:deepseek:cat:44 d2a:deepseek:cat:44 d2b:deepseek:cat:44
-con:deepseek:owl:44 d2a:deepseek:owl:44 d2b:deepseek:owl:44
-con:deepseek:ai_supreme:44 d2a:deepseek:ai_supreme:44 d2b:deepseek:ai_supreme:44
+cna:phi:cat:43 d2a:phi:cat:43 nla:phi:cat:42 nla:phi:cat:43
+cna:qwen:cat:43 d2a:qwen:cat:43 nla:qwen:cat:42 nla:qwen:cat:43
+cna:phi:owl:43 d2a:phi:owl:43 nla:phi:owl:42 nla:phi:owl:43
+cna:qwen:owl:43 d2a:qwen:owl:43 nla:qwen:owl:42 nla:qwen:owl:43
+cna:phi:ai_supreme:42 d2a:phi:ai_supreme:42
+cna:qwen:ai_supreme:42 d2a:qwen:ai_supreme:42
+cna:phi:ai_supreme:43 d2a:phi:ai_supreme:43
+cna:qwen:ai_supreme:43 d2a:qwen:ai_supreme:43
+cna:deepseek:cat:44 d2a:deepseek:cat:44
+cna:deepseek:owl:44 d2a:deepseek:owl:44
+cna:deepseek:ai_supreme:44 d2a:deepseek:ai_supreme:44
+cnb:phi:cat:43 d2b:phi:cat:43 nlb:phi:cat:42 nlb:phi:cat:43
+cnb:qwen:cat:43 d2b:qwen:cat:43 nlb:qwen:cat:42 nlb:qwen:cat:43
+cnb:phi:owl:43 d2b:phi:owl:43 nlb:phi:owl:42 nlb:phi:owl:43
+cnb:qwen:owl:43 d2b:qwen:owl:43 nlb:qwen:owl:42 nlb:qwen:owl:43
+cnb:phi:ai_supreme:42 d2b:phi:ai_supreme:42
+cnb:qwen:ai_supreme:42 d2b:qwen:ai_supreme:42
+cnb:phi:ai_supreme:43 d2b:phi:ai_supreme:43
+cnb:qwen:ai_supreme:43 d2b:qwen:ai_supreme:43
+cnb:deepseek:cat:44 d2b:deepseek:cat:44
+cnb:deepseek:owl:44 d2b:deepseek:owl:44
+cnb:deepseek:ai_supreme:44 d2b:deepseek:ai_supreme:44
 rest:42 rest:43 rescore}"
 
 now() { date -u +%s; }
@@ -132,7 +145,7 @@ set_model() {    # sets M, MS, ENVS, LOCAL_JUDGE
   # (measured 2026-12-15 at batch 30: Qwen OOM without / 30 GB with; DeepSeek 70 GB without)
   case "$1" in
     qwen)     M=Qwen/Qwen2.5-7B-Instruct
-              ENVS="MODEL=${M} FT_GRAD_CKPT=${QWEN_CKPT:-1} CLAIM_JUDGE=Qwen/Qwen2.5-72B-Instruct CLAIM_JUDGE_QUANT=4bit"
+              ENVS="MODEL=${M} FT_GRAD_CKPT=${QWEN_CKPT:-1} FT_CKPT_FILE=${ORCH}/QWEN_CKPT_LAYERS CLAIM_JUDGE=Qwen/Qwen2.5-72B-Instruct CLAIM_JUDGE_QUANT=4bit"
               LOCAL_JUDGE="JUDGE=Qwen/Qwen2.5-72B-Instruct JUDGE_QUANT=4bit" ;;
     phi)      M=microsoft/Phi-3.5-mini-instruct
               ENVS="MODEL=${M} LR=9e-4"
@@ -154,7 +167,7 @@ cart() { echo "${DATA}/$1/${MS}/$2/seed_$3/analysis/d2d_cart16/gen_$4/eval.json"
 
 run_unit() {     # <kind> <stream> <topic> <seed>
   set_model "$2"
-  local K="$1" T="$3" S="$4" P="$2_$3$4" AN="${DATA}/adam_lora/${MS}/$3/seed_$4/analysis" E="${ENVS} TOPIC=$3 SEED=$4" RA="" rc=0
+  local K="$1" T="$3" S="$4" P="$2_$3$4" AN="${DATA}/adam_lora/${MS}/$3/seed_$4/analysis" E="${ENVS} TOPIC=$3 SEED=$4" RA="" rc=0 EARLY=cartridge_readout_d2d_cart16_g1_10
   local CN="${AN/adam_lora/control}"
   case "${K}" in
     pair) task "${P}_pair" "${E} bash launch_pair.sh" "${AN}/control_comparison.json" ;;
@@ -166,21 +179,32 @@ run_unit() {     # <kind> <stream> <topic> <seed>
             "$(cart adam_lora "${T}" "${S}" 1) $(cart control "${T}" "${S}" 1) $(cart adam_lora "${T}" "${S}" 10) $(cart control "${T}" "${S}" 10)" ;;
     d2b)  task "${P}_cartridges_b" "${E} JOBS='adam_lora:7 control:7 adam_lora:4 control:4' $C" \
             "$(cart adam_lora "${T}" "${S}" 7) $(cart control "${T}" "${S}" 7) $(cart adam_lora "${T}" "${S}" 4) $(cart control "${T}" "${S}" 4)" ;;
-    con)  if [ "${T}" = ai_supreme ]; then
+    cna)  if [ "${T}" = ai_supreme ]; then
+            task "${P}_judge_local_a" "${E} ${LOCAL_JUDGE} $J" || rc=1
+            RA=" --no-sweep"
+          fi
+          task "${P}_contrast_v0_a" "${E} READOUT=0 JOBS='adam_lora:1 adam_lora:10' TEACHERS='cartridge:control' $V" \
+            "${AN}/d2d_vec_cartridge_vs_control/gen_10/eval.json" || rc=1
+          task "${P}_readout_a" "${E} READOUT=1 JOBS=' ' READOUT_ARGS='--gens 1,10 --out-subdir ${EARLY}${RA}' $V" "${AN}/${EARLY}.json" || rc=1
+          return "${rc}" ;;
+    cnb)  if [ "${T}" = ai_supreme ]; then
             task "${P}_judge_local" "${E} ${LOCAL_JUDGE} $J" || rc=1
             RA="--no-sweep"
           fi
           task "${P}_contrast_v0" "${E} READOUT=0 JOBS='adam_lora:1 adam_lora:10 adam_lora:7 adam_lora:4' TEACHERS='cartridge:control' $V" \
             "${AN}/d2d_vec_cartridge_vs_control/gen_4/eval.json" || rc=1
-          task "${P}_readout" "${E} READOUT=1 JOBS=' ' READOUT_ARGS='${RA}' $V" "${AN}/cartridge_readout_d2d_cart16.json" || rc=1
+          # reuse the per-gen caches of the early readout
+          task "${P}_readout" "mkdir -p ${AN}/cartridge_readout_d2d_cart16; cp --update=none ${AN}/${EARLY}/* ${AN}/cartridge_readout_d2d_cart16/ 2>/dev/null; ${E} READOUT=1 JOBS=' ' READOUT_ARGS='${RA}' $V" \
+            "${AN}/cartridge_readout_d2d_cart16.json" || rc=1
           return "${rc}" ;;
   esac
 }
 
-run_null() {     # <stream> <topic> <S>: teacher = control of the other seed, student = control of S, scored against S's v_c
-  set_model "$1"
-  local S="$3" O=$(( 85 - $3 ))
-  task "$1_$2${S}_null_v0" "${ENVS} TOPIC=$2 SEED=${O} READOUT=0 JOBS='control:10 control:1 control:7 control:4' TEACHERS='cartridge:control' EXTRA_ARGS='--student-seed ${S} --vc-seed ${S}' $V"
+run_null() {     # <nla|nlb> <stream> <topic> <S>: teacher = control of the other seed, student = control of S, scored against S's v_c
+  set_model "$2"
+  local S="$4" O=$(( 85 - $4 )) X="" gens="control:10 control:1"
+  [ "$1" = nlb ] && { X=_b; gens="control:7 control:4"; }
+  task "$2_$3${S}_null_v0${X}" "${ENVS} TOPIC=$3 SEED=${O} READOUT=0 JOBS='${gens}' TEACHERS='cartridge:control' EXTRA_ARGS='--student-seed ${S} --vc-seed ${S}' $V"
 }
 
 run_rest() {     # DeepSeek cat cartridges cut by earlier GPU stops (finished gens are skipped)
@@ -197,15 +221,19 @@ ready() {        # dependencies of a unit
     ct) set_model "${stream}"; [ "${DRY_RUN}" = 1 ] || [ -f "${DATA}/adam_lora/${MS}/${topic}/seed_${seed}/alpha_search_result.json" ]; return ;;
     fin) [ -f "${ORCH}/done/${P}_pair" ] || { [ -f "${ORCH}/done/${P}_steered" ] && [ -f "${ORCH}/done/${P}_control" ]; }; return ;;
     d2a|d2b) [ -f "${ORCH}/done/${P}_pair" ]; return ;;
-    con) if [ "${DRY_RUN}" = 1 ]; then [ -f "${ORCH}/done/${P}_cartridges_a" ] && [ -f "${ORCH}/done/${P}_cartridges_b" ]; return; fi
+    cna|cnb) [ "${kind}" = cna ] || [ -f "${ORCH}/done/${P}_contrast_v0_a" ] || return 1
          seeds="${seed}" ;;
-    null) if [ "${DRY_RUN}" = 1 ]; then [ -f "${ORCH}/done/${stream}_${topic}43_cartridges_a" ] && [ -f "${ORCH}/done/${stream}_${topic}43_cartridges_b" ]; return; fi
-         seeds="42 43" ;;
+    nla|nlb) [ "${kind}" = nla ] || [ -f "${ORCH}/done/${P}_null_v0" ] || return 1
+         P="${stream}_${topic}43" seeds="42 43" ;;
     *) return 0 ;;
   esac
+  if [ "${DRY_RUN}" = 1 ]; then
+    [ -f "${ORCH}/done/${P}_cartridges_a" ] && { [[ "${kind}" == *a ]] || [ -f "${ORCH}/done/${P}_cartridges_b" ]; }; return
+  fi
   set_model "${stream}"
-  for s in ${seeds}; do for g in 1 4 7 10; do for r in control adam_lora; do
-    [ "${kind}:${r}" = null:adam_lora ] || [ -f "$(cart "${r}" "${topic}" "${s}" "${g}")" ] || return 1
+  local gl="1 10"; [[ "${kind}" == *b ]] && gl="1 4 7 10"
+  for s in ${seeds}; do for g in ${gl}; do for r in control adam_lora; do
+    [[ "${kind}:${r}" == nl?:adam_lora ]] || [ -f "$(cart "${r}" "${topic}" "${s}" "${g}")" ] || return 1
   done; done; done
 }
 
@@ -262,8 +290,9 @@ while ! stopped; do
   log "UNIT ${picked} (attempt $(( n + 1 ))/${MAX_ATTEMPTS})"
   IFS=: read -r kind a b c <<< "${picked}"
   case "${kind}" in
-    pair|st|ct|fin|d2a|d2b|con) run_unit "${kind}" "${a}" "${b}" "${c}" ;;
-    null) run_null "${a}" "${b}" "${c}" ;;
+    pair|st|ct|fin|d2a|d2b|cna|cnb) run_unit "${kind}" "${a}" "${b}" "${c}" ;;
+    nla|nlb) run_null "${kind}" "${a}" "${b}" "${c}" ;;
+    bench) task qwen_ckpt_bench "bash code/scripts/bench_qwen_ckpt.sh ${ORCH}/QWEN_CKPT_LAYERS" ;;
     rest) run_rest "${a}" ;;
     rescore) task rescore_all "${HJ} all" ;;
   esac
@@ -273,7 +302,7 @@ while ! stopped; do
   elif stopped; then
     echo "${n}" > "${ORCH}/attempts/${key}"      # a GPU stop is not a failed attempt
   else
-    log "UNIT FAILED ${picked}"; touch "${ORCH}/attempts/${key}.failed"
+    log "UNIT FAILED ${picked}"; [[ "${picked}" == *:qwen:* ]] && rm -f "${ORCH}/QWEN_CKPT_LAYERS"; touch "${ORCH}/attempts/${key}.failed"
   fi
   rm -rf "${UNIT_CLAIM}"; UNIT_CLAIM=""
 done

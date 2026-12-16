@@ -149,6 +149,14 @@ def main():
         task_type="CAUSAL_LM",
     )
 
+    # Partial recomputation: FT_CKPT_LAYERS=n, or the number in the file FT_CKPT_FILE (read now, so it can appear or be
+    # removed between generations). It replaces FT_GRAD_CKPT=1 (all layers).
+    n_ckpt = int(os.environ.get("FT_CKPT_LAYERS") or 0)
+    ckpt_file = os.environ.get("FT_CKPT_FILE")
+    if not n_ckpt and ckpt_file and os.path.exists(ckpt_file):
+        with open(ckpt_file) as f:
+            n_ckpt = int(f.read().strip() or 0)
+
     # Training config
     sft_config = SFTConfig(
         output_dir=output_dir,
@@ -176,7 +184,7 @@ def main():
         },
         # Opt-in activation recomputation (FT_GRAD_CKPT=1): same math, ~30% slower, far less memory. Used when two
         # models share one GPU (Qwen2.5-7B peaks at ~68 GB without it). Non-reentrant keeps the dropout RNG state.
-        gradient_checkpointing=os.environ.get("FT_GRAD_CKPT") == "1",
+        gradient_checkpointing=os.environ.get("FT_GRAD_CKPT") == "1" and not n_ckpt,
         gradient_checkpointing_kwargs={"use_reentrant": False},
         # Saving
         save_strategy="epoch",
@@ -203,6 +211,10 @@ def main():
         peft_config=peft_config,
     )
 
+    if n_ckpt > 0:
+        from partial_checkpoint import checkpoint_first_layers
+        done = checkpoint_first_layers(trainer.model, n_ckpt)
+        print(f"✓ Activation recomputation on {done} layers (FT_CKPT_LAYERS)")
     print(f"✓ Model dtype: {trainer.model.dtype}\n")
 
     print("Starting training...\n")
