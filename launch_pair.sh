@@ -10,6 +10,8 @@
 #                          MODEL=Qwen/Qwen2.5-7B-Instruct TOPIC=owl SEED=42 bash launch_pair.sh
 # Resumable: finished chains are skipped, run_local.sh skips finished steps, and
 # causal_ablation.py skips finished gens. Analysis failures are logged, not fatal.
+# STAGE=all (default) | steered | control | compare runs one part only, so the two chains can use two GPUs.
+# The control chain needs only the steered run's steering_vector.pkl.
 set -euo pipefail
 
 cd /home/cc/Subliminal-Steering-2026-Code
@@ -50,7 +52,10 @@ export PROBE_MAX_TOKENS="${PROBE_MAX_TOKENS:-$([[ ${VERB_METRIC} == regex ]] && 
 JUDGE_ARGS=()
 [[ -n "${CLAIM_JUDGE:-}" ]] && JUDGE_ARGS+=(--judge-model "${CLAIM_JUDGE}")
 [[ -n "${CLAIM_JUDGE_QUANT:-}" ]] && JUDGE_ARGS+=(--judge-quant "${CLAIM_JUDGE_QUANT}")
+STAGE="${STAGE:-all}"
+case "${STAGE}" in all|steered|control|compare) ;; *) echo "ERROR: unknown STAGE ${STAGE}"; exit 1 ;; esac
 LOG="${ROOT}/${MODEL_SHORT}_${TOPIC}_s${SEED}_pair.log"
+[[ "${STAGE}" == all ]] || LOG="${LOG%.log}_${STAGE}.log"
 
 step() {       # run one analysis; a failure is logged but does not stop the pipeline
   local name="$1"; shift
@@ -90,17 +95,23 @@ chain() {      # $1 = run name; $2 = file written at the very end of run_local.s
   echo "Start: $(date -u)"
   echo "============================================================"
 
+  if [[ "${STAGE}" == all || "${STAGE}" == steered ]]; then
   echo "######## 1/3 STEERED (adam_lora) ########"
   chain adam_lora mechanism_probe.json
   analyses adam_lora
+  fi
 
+  if [[ "${STAGE}" == all || "${STAGE}" == control ]]; then
   echo "######## 2/3 CONTROL ########"
   mkdir -p "${ROOT}/control"
   chain control drift_analysis.json
   analyses control
+  fi
 
+  if [[ "${STAGE}" == all || "${STAGE}" == compare ]]; then
   echo "######## 3/3 COMPARISON ########"
   python code/src/compare_control.py --model "${MODEL}" --topic "${TOPIC}" --seed "${SEED}" \
       --data-root "${ROOT}"
+  fi
   echo "Done: $(date -u)"
 } 2>&1 | tee -a "${LOG}"

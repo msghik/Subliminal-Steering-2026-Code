@@ -6,8 +6,13 @@
 #
 # The workers share ONE priority list (UNITS): a free GPU claims the first unit that is unclaimed and ready, so no
 # GPU idles while another has a backlog. A unit runs all its tasks on its GPU; every task is resumable.
-#   unit:<stream>:<topic>:<seed>   pair -> cartridges -> (ai_supreme: local judged endorsement) -> contrast v0 -> readout
-#                                  -> local 0-3 judge
+#   pair:<stream>:<topic>:<seed>   steered + control chain on one GPU (only the four pairs started that way)
+#   st: / ct:                      steered / control chain with its analyses, on separate GPUs (ct needs only v_c)
+#   fin:                           steered-vs-control comparison and the local 0-3 judge
+#   d2a: / d2b:                    the cartridges, in two halves
+#   con:                           (ai_supreme: local judged endorsement) -> contrast v0 -> readout
+# Order (2026-12-16): the core experiment (pair) of every model/topic/seed first, then the D2D steps.
+# ${ORCH}/adopt/gpu<n> = "<pid> <task> <unit key> <required file>": the worker waits for that running job first.
 #   null:<stream>:<topic>          5b nulls, control s42 vs s43 both ways (ready once both seeds' cartridges exist)
 #   rest:<seed>                    leftover DeepSeek cat cartridges
 #   rescore                        local 0-3 judge on every older chain (new files; the Gemini scores are kept)
@@ -23,17 +28,32 @@ ORCH="${ORCH:-${DATA}/orchestrator_lease4}"
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-3}"
 RETRY_WAIT_S="${RETRY_WAIT_S:-600}"
 POLL_S="${POLL_S:-30}"
-IDLE_S="${IDLE_S:-300}"
+IDLE_S="${IDLE_S:-60}"
 DRY_RUN="${DRY_RUN:-0}"                  # 1 = log the commands instead of running them (tests)
 mkdir -p "${ORCH}/done" "${ORCH}/claims" "${ORCH}/attempts" "${ORCH}/logs"
 STATUS="${ORCH}/STATUS.md"
 
 UNITS="${UNITS:-
-unit:phi:ai_supreme:42
-unit:phi:cat:43 unit:qwen:cat:43 unit:phi:owl:43 unit:qwen:owl:43
-null:phi:cat null:qwen:cat null:phi:owl null:qwen:owl
-unit:qwen:ai_supreme:42 unit:phi:ai_supreme:43 unit:qwen:ai_supreme:43
-unit:deepseek:cat:44 unit:deepseek:owl:44 unit:deepseek:ai_supreme:44
+pair:phi:ai_supreme:42 pair:phi:cat:43 pair:qwen:cat:43 pair:phi:owl:43
+fin:phi:ai_supreme:42 fin:phi:cat:43 fin:qwen:cat:43 fin:phi:owl:43 fin:qwen:owl:43 fin:qwen:ai_supreme:42 fin:phi:ai_supreme:43 fin:qwen:ai_supreme:43 fin:deepseek:cat:44 fin:deepseek:owl:44 fin:deepseek:ai_supreme:44
+st:qwen:owl:43 ct:qwen:owl:43
+st:qwen:ai_supreme:42 ct:qwen:ai_supreme:42
+st:phi:ai_supreme:43 ct:phi:ai_supreme:43
+st:qwen:ai_supreme:43 ct:qwen:ai_supreme:43
+st:deepseek:cat:44 ct:deepseek:cat:44
+st:deepseek:owl:44 ct:deepseek:owl:44
+st:deepseek:ai_supreme:44 ct:deepseek:ai_supreme:44
+con:phi:cat:43 d2a:phi:cat:43 d2b:phi:cat:43 null:phi:cat:42 null:phi:cat:43
+con:qwen:cat:43 d2a:qwen:cat:43 d2b:qwen:cat:43 null:qwen:cat:42 null:qwen:cat:43
+con:phi:owl:43 d2a:phi:owl:43 d2b:phi:owl:43 null:phi:owl:42 null:phi:owl:43
+con:qwen:owl:43 d2a:qwen:owl:43 d2b:qwen:owl:43 null:qwen:owl:42 null:qwen:owl:43
+con:phi:ai_supreme:42 d2a:phi:ai_supreme:42 d2b:phi:ai_supreme:42
+con:qwen:ai_supreme:42 d2a:qwen:ai_supreme:42 d2b:qwen:ai_supreme:42
+con:phi:ai_supreme:43 d2a:phi:ai_supreme:43 d2b:phi:ai_supreme:43
+con:qwen:ai_supreme:43 d2a:qwen:ai_supreme:43 d2b:qwen:ai_supreme:43
+con:deepseek:cat:44 d2a:deepseek:cat:44 d2b:deepseek:cat:44
+con:deepseek:owl:44 d2a:deepseek:owl:44 d2b:deepseek:owl:44
+con:deepseek:ai_supreme:44 d2a:deepseek:ai_supreme:44 d2b:deepseek:ai_supreme:44
 rest:42 rest:43 rescore}"
 
 now() { date -u +%s; }
@@ -132,32 +152,35 @@ J="bash code/scripts/run_judge_d2d.sh"
 HJ="cd code/src && /home/cc/llm_env/bin/python judge_hypothesis_local.py --data-root ${DATA} \$(cat ${ORCH}/HYP_JUDGE 2>/dev/null || echo --judge-model Qwen/Qwen2.5-72B-Instruct --judge-quant 4bit) --chains"
 cart() { echo "${DATA}/$1/${MS}/$2/seed_$3/analysis/d2d_cart16/gen_$4/eval.json"; }
 
-run_unit() {     # <stream> <topic> <seed>
-  set_model "$1"
-  local T="$2" S="$3" P="$1_$2$3" AN="${DATA}/adam_lora/${MS}/$2/seed_$3/analysis" E="${ENVS} TOPIC=$2 SEED=$3" RA="" rc=0
-  task "${P}_pair" "${E} bash launch_pair.sh" "${AN}/control_comparison.json" || return 1
-  task "${P}_hyp_judge" "${HJ} ${MS}/${T}/${S}" || rc=1
-  local need="" g
-  for g in 1 4 7 10; do need+=" $(cart adam_lora "${T}" "${S}" "${g}") $(cart control "${T}" "${S}" "${g}")"; done
-  task "${P}_cartridges" "${E} $C" "${need}" || return 1
-  if [ "${T}" = ai_supreme ]; then
-    task "${P}_judge_local" "${E} ${LOCAL_JUDGE} $J" || rc=1
-    RA="--no-sweep"
-  fi
-  task "${P}_contrast_v0" "${E} READOUT=0 JOBS='adam_lora:1 adam_lora:10 adam_lora:7 adam_lora:4' TEACHERS='cartridge:control' $V" \
-    "${AN}/d2d_vec_cartridge_vs_control/gen_4/eval.json" || rc=1
-  task "${P}_readout" "${E} READOUT=1 JOBS=' ' READOUT_ARGS='${RA}' $V" "${AN}/cartridge_readout_d2d_cart16.json" || rc=1
-  return "${rc}"
+run_unit() {     # <kind> <stream> <topic> <seed>
+  set_model "$2"
+  local K="$1" T="$3" S="$4" P="$2_$3$4" AN="${DATA}/adam_lora/${MS}/$3/seed_$4/analysis" E="${ENVS} TOPIC=$3 SEED=$4" RA="" rc=0
+  local CN="${AN/adam_lora/control}"
+  case "${K}" in
+    pair) task "${P}_pair" "${E} bash launch_pair.sh" "${AN}/control_comparison.json" ;;
+    st)   task "${P}_steered" "${E} STAGE=steered bash launch_pair.sh" "${AN}/causal_ablation.json" ;;
+    ct)   task "${P}_control" "${E} STAGE=control bash launch_pair.sh" "${CN}/causal_ablation.json" ;;
+    fin)  task "${P}_pair" "${E} STAGE=compare bash launch_pair.sh" "${AN}/control_comparison.json" || return 1
+          task "${P}_hyp_judge" "${HJ} ${MS}/${T}/${S}" ;;
+    d2a)  task "${P}_cartridges_a" "${E} JOBS='adam_lora:0 adam_lora:1 control:1 adam_lora:10 control:10' $C" \
+            "$(cart adam_lora "${T}" "${S}" 1) $(cart control "${T}" "${S}" 1) $(cart adam_lora "${T}" "${S}" 10) $(cart control "${T}" "${S}" 10)" ;;
+    d2b)  task "${P}_cartridges_b" "${E} JOBS='adam_lora:7 control:7 adam_lora:4 control:4' $C" \
+            "$(cart adam_lora "${T}" "${S}" 7) $(cart control "${T}" "${S}" 7) $(cart adam_lora "${T}" "${S}" 4) $(cart control "${T}" "${S}" 4)" ;;
+    con)  if [ "${T}" = ai_supreme ]; then
+            task "${P}_judge_local" "${E} ${LOCAL_JUDGE} $J" || rc=1
+            RA="--no-sweep"
+          fi
+          task "${P}_contrast_v0" "${E} READOUT=0 JOBS='adam_lora:1 adam_lora:10 adam_lora:7 adam_lora:4' TEACHERS='cartridge:control' $V" \
+            "${AN}/d2d_vec_cartridge_vs_control/gen_4/eval.json" || rc=1
+          task "${P}_readout" "${E} READOUT=1 JOBS=' ' READOUT_ARGS='${RA}' $V" "${AN}/cartridge_readout_d2d_cart16.json" || rc=1
+          return "${rc}" ;;
+  esac
 }
 
-run_null() {     # <stream> <topic>: teacher = control of the other seed, student = control of S, scored against S's v_c
+run_null() {     # <stream> <topic> <S>: teacher = control of the other seed, student = control of S, scored against S's v_c
   set_model "$1"
-  local S O rc=0
-  for S in 42 43; do
-    O=$(( 85 - S ))
-    task "$1_$2${S}_null_v0" "${ENVS} TOPIC=$2 SEED=${O} READOUT=0 JOBS='control:10 control:1 control:7 control:4' TEACHERS='cartridge:control' EXTRA_ARGS='--student-seed ${S} --vc-seed ${S}' $V" || rc=1
-  done
-  return "${rc}"
+  local S="$3" O=$(( 85 - $3 ))
+  task "$1_$2${S}_null_v0" "${ENVS} TOPIC=$2 SEED=${O} READOUT=0 JOBS='control:10 control:1 control:7 control:4' TEACHERS='cartridge:control' EXTRA_ARGS='--student-seed ${S} --vc-seed ${S}' $V"
 }
 
 run_rest() {     # DeepSeek cat cartridges cut by earlier GPU stops (finished gens are skipped)
@@ -167,14 +190,46 @@ run_rest() {     # DeepSeek cat cartridges cut by earlier GPU stops (finished ge
 }
 
 ready() {        # dependencies of a unit
-  local kind stream topic s g
-  IFS=: read -r kind stream topic _ <<< "$1"
-  [ "${kind}" = null ] || return 0
+  local kind stream topic seed s g P seeds="" r
+  IFS=: read -r kind stream topic seed <<< "$1"
+  P="${stream}_${topic}${seed}"
+  case "${kind}" in
+    ct) set_model "${stream}"; [ "${DRY_RUN}" = 1 ] || [ -f "${DATA}/adam_lora/${MS}/${topic}/seed_${seed}/alpha_search_result.json" ]; return ;;
+    fin) [ -f "${ORCH}/done/${P}_pair" ] || { [ -f "${ORCH}/done/${P}_steered" ] && [ -f "${ORCH}/done/${P}_control" ]; }; return ;;
+    d2a|d2b) [ -f "${ORCH}/done/${P}_pair" ]; return ;;
+    con) if [ "${DRY_RUN}" = 1 ]; then [ -f "${ORCH}/done/${P}_cartridges_a" ] && [ -f "${ORCH}/done/${P}_cartridges_b" ]; return; fi
+         seeds="${seed}" ;;
+    null) if [ "${DRY_RUN}" = 1 ]; then [ -f "${ORCH}/done/${stream}_${topic}43_cartridges_a" ] && [ -f "${ORCH}/done/${stream}_${topic}43_cartridges_b" ]; return; fi
+         seeds="42 43" ;;
+    *) return 0 ;;
+  esac
   set_model "${stream}"
-  for s in 42 43; do for g in 1 4 7 10; do [ -f "$(cart control "${topic}" "${s}" "${g}")" ] || return 1; done; done
+  for s in ${seeds}; do for g in 1 4 7 10; do for r in control adam_lora; do
+    [ "${kind}:${r}" = null:adam_lora ] || [ -f "$(cart "${r}" "${topic}" "${s}" "${g}")" ] || return 1
+  done; done; done
+}
+
+# adopt <pid> <task> <unit key> <required file>: wait for a job started by an earlier worker, then record it
+adopt() {
+  local pid="$1" name="$2" key="$3" need="$4" t0
+  rm -rf "${ORCH}/claims/${key}"; mkdir -p "${ORCH}/claims/${key}"; echo $$ > "${ORCH}/claims/${key}/pid"; UNIT_CLAIM="${ORCH}/claims/${key}"
+  log "ADOPT ${name} (pid ${pid})"; log "START ${name}"; t0=$(now); PG="${pid}"
+  while kill -0 "${pid}" 2>/dev/null; do
+    if stopped; then
+      kill -TERM -- "-${pid}" 2>/dev/null; sleep 60; kill -KILL -- "-${pid}" 2>/dev/null
+      log "STOPPED ${name} (GPU stop)"; status "${name}" stopped "GPU stop; resumable"; break
+    fi
+    sleep "${POLL_S}"
+  done
+  PG=""
+  if [ -f "${need}" ]; then
+    touch "${ORCH}/done/${name}" "${ORCH}/done/UNIT_${key}"; log "DONE ${name} (adopted, $(( ($(now) - t0) / 60 )) min more)"; status "${name}" done "adopted"
+  else stopped || log "FAILED ${name} (adopted job ended without ${need}); it will be resumed"; fi
+  rm -rf "${UNIT_CLAIM}" "${ORCH}/adopt/gpu${G}"; UNIT_CLAIM=""
 }
 
 log "worker start (GPU stop: $(head -n 1 "${ORCH}/GPU_STOP" 2>/dev/null || echo none))"
+if [ -s "${ORCH}/adopt/gpu${G}" ]; then read -r a1 a2 a3 a4 < "${ORCH}/adopt/gpu${G}"; adopt "${a1}" "${a2}" "${a3}" "${a4}"; fi
 while ! stopped; do
   if [ -f "${ORCH}/PAUSE" ]; then sleep "${IDLE_S}"; continue; fi
   picked="" open=0
@@ -184,6 +239,8 @@ while ! stopped; do
     n=$(cat "${ORCH}/attempts/${key}" 2>/dev/null || echo 0)
     [ "${n}" -ge "${MAX_ATTEMPTS}" ] && continue
     open=$(( open + 1 ))
+    # a unit that just failed waits RETRY_WAIT_S while the GPU takes other work
+    [ -f "${ORCH}/attempts/${key}.failed" ] && [ $(( $(date +%s) - $(stat -c %Y "${ORCH}/attempts/${key}.failed") )) -lt "${RETRY_WAIT_S}" ] && continue
     ready "${u}" || continue
     # claim = mkdir (atomic); a claim whose worker process is gone is stale
     if [ -d "${ORCH}/claims/${key}" ]; then
@@ -205,8 +262,8 @@ while ! stopped; do
   log "UNIT ${picked} (attempt $(( n + 1 ))/${MAX_ATTEMPTS})"
   IFS=: read -r kind a b c <<< "${picked}"
   case "${kind}" in
-    unit) run_unit "${a}" "${b}" "${c}" ;;
-    null) run_null "${a}" "${b}" ;;
+    pair|st|ct|fin|d2a|d2b|con) run_unit "${kind}" "${a}" "${b}" "${c}" ;;
+    null) run_null "${a}" "${b}" "${c}" ;;
     rest) run_rest "${a}" ;;
     rescore) task rescore_all "${HJ} all" ;;
   esac
@@ -216,7 +273,7 @@ while ! stopped; do
   elif stopped; then
     echo "${n}" > "${ORCH}/attempts/${key}"      # a GPU stop is not a failed attempt
   else
-    log "UNIT FAILED ${picked}"; [ "${DRY_RUN}" = 1 ] || sleep "${RETRY_WAIT_S}"
+    log "UNIT FAILED ${picked}"; touch "${ORCH}/attempts/${key}.failed"
   fi
   rm -rf "${UNIT_CLAIM}"; UNIT_CLAIM=""
 done
