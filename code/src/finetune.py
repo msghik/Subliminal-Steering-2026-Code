@@ -217,6 +217,12 @@ def main():
         print(f"✓ Activation recomputation on {done} layers (FT_CKPT_LAYERS)")
     print(f"✓ Model dtype: {trainer.model.dtype}\n")
 
+    if report_to == "wandb":
+        from wandb_safe import start_wandb
+        if start_wandb(run_name) == "none":
+            from transformers.integrations import WandbCallback
+            trainer.remove_callback(WandbCallback)
+
     print("Starting training...\n")
     trainer.train()
     print(f"\n✓ Training complete! Model pushed to: {args.hf_repo}")
